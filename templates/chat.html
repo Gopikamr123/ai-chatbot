@@ -228,8 +228,12 @@
   const empty   = document.getElementById('emptyState');
 
   // Render **bold** and *italic* and line breaks in AI messages
+  function escapeHtml(t) {
+    return String(t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
   function renderMarkdown(text) {
-    return text
+    return escapeHtml(text)
       .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
       .replace(/\*(.+?)\*/g, '<em>$1</em>')
       .replace(/\n/g, '<br>');
@@ -262,14 +266,14 @@
       sourcesHtml = '<div class="sources-row">';
       sources.forEach(s => {
         if (s.type === 'web') {
-          const href = s.url ? `href="${s.url}" target="_blank"` : '';
+          const href = s.url ? `href="${escapeHtml(s.url)}" target="_blank" rel="noopener"` : '';
           sourcesHtml += `<a ${href} class="source-badge web" style="text-decoration:none;">
             <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10z"/></svg>
-            ${s.title.length > 35 ? s.title.slice(0,35)+'…' : s.title}</a>`;
+            ${escapeHtml(s.title.length > 35 ? s.title.slice(0,35)+'…' : s.title)}</a>`;
         } else {
           sourcesHtml += `<span class="source-badge doc">
             <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-            ${s.title}</span>`;
+            ${escapeHtml(s.title)}</span>`;
         }
       });
       sourcesHtml += '</div>';
@@ -285,7 +289,7 @@
       <div class="msg-row ${isUser ? 'user' : 'assistant'}">
         <div class="msg-avatar ${isUser ? 'user-av' : 'ai-av'}">${isUser ? initial : 'AI'}</div>
         <div>
-          <div class="msg-bubble">${isUser ? text.replace(/\n/g,'<br>') : renderMarkdown(text)}</div>
+          <div class="msg-bubble">${isUser ? escapeHtml(text).replace(/\n/g,'<br>') : renderMarkdown(text)}</div>
           ${!isUser ? sourcesHtml : ''}
           <div class="msg-time" style="${isUser?'text-align:right;':''}">${timeNow()}</div>
         </div>

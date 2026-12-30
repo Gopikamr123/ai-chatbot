@@ -15,7 +15,7 @@ from flask_sqlalchemy import SQLAlchemy
 from flask_login import LoginManager, UserMixin, login_user, logout_user, login_required, current_user
 from werkzeug.security import generate_password_hash, check_password_hash
 from datetime import datetime
-import os, re, math
+import os, re, math, html
 from collections import Counter
 
 try:
@@ -228,6 +228,10 @@ def retrieve_chunks(question, user_id, top_k=6):
 
 # ── LLM CALL ──────────────────────────────────────────────
 
+class LLMError(Exception):
+    pass
+
+
 def call_llm(question, context, source_type='document'):
     if source_type == 'document':
         system = (
@@ -240,7 +244,7 @@ def call_llm(question, context, source_type='document'):
             "- If the information is NOT in the documents at all, respond with exactly: "
             "\"I couldn't find that in your documents.\"\n"
             "- Do NOT make up information. Do NOT use outside knowledge.\n"
-            "- Write in clear, readable paragraphs."
+            "- Write in clear, readable paragraphs. Do not use tables."
         )
     else:
         system = (
@@ -255,14 +259,18 @@ def call_llm(question, context, source_type='document'):
         try:
             from groq import Groq
             client = Groq(api_key=os.environ.get('GROQ_API_KEY'))
+            model  = os.environ.get('GROQ_MODEL', 'openai/gpt-oss-20b')
+            # gpt-oss "thinks" first, and that uses tokens too
+            extra  = {'reasoning_effort': 'low'} if 'gpt-oss' in model else {}
             resp   = client.chat.completions.create(
-                model    = os.environ.get('GROQ_MODEL', 'llama-3.1-8b-instant'),
+                model    = model,
                 messages = [{'role':'system','content':system},{'role':'user','content':user_msg}],
-                max_tokens=900, temperature=0.2,
+                max_tokens=2000, temperature=0.2,
+                extra_body=extra,
             )
-            return resp.choices[0].message.content
+            return resp.choices[0].message.content or "Error: empty reply from the model. Please try again."
         except ImportError: return "Error: Run 'pip install groq'"
-        except Exception as e: return f"Groq Error: {e}"
+        except Exception as e: raise LLMError(f"Groq Error: {e}")
 
     elif provider == 'openai':
         try:
@@ -275,7 +283,7 @@ def call_llm(question, context, source_type='document'):
             )
             return resp.choices[0].message.content
         except ImportError: return "Error: Run 'pip install openai'"
-        except Exception as e: return f"OpenAI Error: {e}"
+        except Exception as e: raise LLMError(f"OpenAI Error: {e}")
 
     elif provider == 'gemini':
         try:
@@ -287,7 +295,7 @@ def call_llm(question, context, source_type='document'):
             )
             return model.generate_content(user_msg).text
         except ImportError: return "Error: Run 'pip install google-generativeai'"
-        except Exception as e: return f"Gemini Error: {e}"
+        except Exception as e: raise LLMError(f"Gemini Error: {e}")
 
     elif provider == 'ollama':
         try:
@@ -300,7 +308,7 @@ def call_llm(question, context, source_type='document'):
                 timeout=120,
             )
             return resp.json()['message']['content']
-        except Exception as e: return f"Ollama Error: {e}"
+        except Exception as e: raise LLMError(f"Ollama Error: {e}")
 
     return "Error: Unknown LLM_PROVIDER. Set to: groq, openai, gemini, or ollama"
 
@@ -339,6 +347,11 @@ def web_search(query, max_results=4):
                                     'url': urls[i].strip() if i < len(urls) else ''})
     except Exception as e:
         results.append({'title':'Search Error','snippet':str(e),'url':''})
+    for r in results:
+        r['title']   = html.unescape(r['title'])
+        r['snippet'] = html.unescape(r['snippet'])
+        if r['url'] and not r['url'].startswith(('http://', 'https://')):
+            r['url'] = 'https://' + r['url']
     return results[:max_results]
 
 
@@ -372,7 +385,7 @@ def smart_rag(question, user_id):
             )
             answer = call_llm(question, context, source_type='document')
 
-            if "couldn't find that in your documents" not in answer.lower():
+            if "couldn't find that in your documents" not in answer.lower().replace("\u2019", "'"):
                 # Great — answered from documents
                 seen, srcs = set(), []
                 for c in top_chunks:
@@ -400,7 +413,7 @@ def smart_rag(question, user_id):
         )
 
     # ── Case 2: no documents at all → web search ──
-    web_results = web_search(question)
+    web_results = [r for r in web_search(question) if r['title'] != 'Search Error']
     if not web_results:
         return (
             "You have no documents yet. Go to **Documents → Add Document** to add content "
@@ -548,9 +561,13 @@ def ask():
     if not question:
         return jsonify({'error': 'Please enter a question.'}), 400
 
-    answer, sources, source_type = smart_rag(question, current_user.id)
+    try:
+        answer, sources, source_type = smart_rag(question, current_user.id)
+    except LLMError as e:
+        app.logger.error(e)
+        return jsonify({'error': str(e)}), 502
 
-    sources_str = ', '.join([str(s.get('id', s.get('url', ''))) for s in sources])
+    sources_str = ', '.join([str(s.get('id', s.get('url', ''))) for s in sources])[:500]
     db.session.add(ChatMessage(
         question=question, answer=answer,
         sources=sources_str, source_type=source_type,
@@ -575,4 +592,4 @@ with app.app_context():
     db.create_all()
 
 if __name__ == '__main__':
-    app.run(debug=True)
+    app.run(debug=os.environ.get('FLASK_DEBUG') == '1')
